@@ -1,0 +1,215 @@
+/// Tumble. A box drops onto a concrete floor and lands on a corner, then boxes and balls rain down and knock into it.
+/// Each piece has its own colour and glaze: glossy, matte or metallic.
+/// Meters, real gravity. The physics is baked once in the constructor; every frame samples the track.
+namespace bloodshot.tumble
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+priv const COUNT: u64 = 16
+priv const SECONDS: f32 = 6.0
+priv const TRAY_X: f32 = 3.0
+priv const TRAY_Z: f32 = 2.4
+priv const WALL_H: f32 = 0.45
+priv const WALL_T: f32 = 0.08
+
+/// Small deterministic generator so the layout is the same on every run.
+priv fn hash01(i: u64, salt: u64) -> f32 {
+    let x = (i * 2654435761u64 + salt * 40503u64 + 12345u64) % 1000003u64
+    x.to_f32() / 1000003.0
+}
+
+pub struct Table {
+    priv track: bloodshot.RigidTrack
+    priv meshes: Vec<bloodshot.MeshId>
+    priv finishes: Vec<bloodshot.Material3D>
+    priv floor: bloodshot.MeshId
+    priv walls: Vec<bloodshot.MeshId>
+    priv wall_at: Vec<bloodshot.V3>
+    priv card: bloodshot.MeshId
+}
+
+priv fn camera(t: f32) -> bloodshot.Camera3D {
+    // A slow push in over the whole shot.
+    let u = ui.clamp01(t / SECONDS)
+    let eye = v(4.4 - 0.8*u, 2.7 - 0.4*u, 6.3 - 1.1*u)
+    let aim = v(0.0, 0.35, 0.0)
+    bloodshot.Camera3D.photograph(eye, aim, aim.sub(eye).length(), 0.024, 0.04, 8.0)
+}
+
+impl bloodshot.Painter for Table {
+    fn draw(r: Table, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+        view.stack("tumble", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            stage.scene3d.begin_shutter(camera(t), camera(t + stage.shutter_s), bloodshot.Trace3D {
+                spp: 32u32, bounces: 4u32, sample_key: .Some(7u64)
+                denoise_passes: 3u32, coverage_filter: 0.62
+                environment: v(0.05, 0.055, 0.065), exposure: 1.1
+            })
+            stage.scene3d.instance(r.floor, bloodshot.Transform3D {}, bloodshot.Material3D {
+                albedo: v(0.42, 0.40, 0.37), roughness: 0.82
+            })
+            for w in 0..r.walls.len() {
+                stage.scene3d.instance(r.walls[w], bloodshot.Transform3D.at(r.wall_at[w]), bloodshot.Material3D {
+                    albedo: v(0.46, 0.30, 0.17), roughness: 0.55, clearcoat: 0.3, coat_roughness: 0.25
+                })
+            }
+            for i in 0..COUNT {
+                let pose = r.track.sample(i.to_u32(), t)
+                stage.scene3d.instance(r.meshes[i], pose.transform(), r.finishes[i])
+            }
+            let up = v(0.0, 1.0, 0.0)
+            let target = v(0.0, 0.3, 0.0)
+            stage.scene3d.area_light(r.card, v(-3.0, 5.0, 3.0), target, up, 3.5, 3.5, v(150.0, 140.0, 120.0))
+            stage.scene3d.area_light(r.card, v(4.0, 3.0, -2.0), target, up, 1.5, 3.0, v(60.0, 70.0, 90.0))
+        }
+    }
+}
+
+priv fn film(wav: Option<str>) -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let world = bloodshot.RigidWorld.new(bloodshot.RigidConfig {})
+    world.push_plane(bloodshot.StaticPlane { surface: .Concrete })
+    let meshes = Vec.with_capacity<bloodshot.MeshId>(COUNT)
+    let finishes = Vec.with_capacity<bloodshot.Material3D>(COUNT)
+    let voices = Vec.with_capacity<audio.sfx.ModalMaterial>(COUNT)
+    let pitches = Vec.with_capacity<f64>(COUNT)
+    let palette = [v(0.62, 0.16, 0.10), v(0.85, 0.62, 0.18), v(0.16, 0.34, 0.52), v(0.80, 0.78, 0.72), v(0.20, 0.42, 0.30)]
+    for i in 0..COUNT {
+        // Box 0 is the hero: dropped alone, tilted so it lands on a corner. The rest follow from 1.2 s.
+        let hero = i == 0
+        let size = if hero { v(0.5, 0.5, 0.5) } else {
+            v(0.22 + 0.3*hash01(i, 1), 0.18 + 0.25*hash01(i, 2), 0.22 + 0.3*hash01(i, 3))
+        }
+        let at = if hero { v(0.0, 2.2, 0.0) } else {
+            v(1.2*(hash01(i, 4) - 0.5), 3.0 + 0.9*i.to_f32(), 1.0*(hash01(i, 5) - 0.5))
+        }
+        let axis = v(hash01(i, 6) - 0.5, hash01(i, 7) - 0.5, hash01(i, 8) - 0.5).unit()
+        let turn = if hero { 0.75 } else { 3.1 * hash01(i, 9) }
+        let spin = if hero { v(0.0, 0.0, 0.0) } else { v(4.0*(hash01(i, 10) - 0.5), 4.0*(hash01(i, 11) - 0.5), 4.0*(hash01(i, 12) - 0.5)) }
+        // Every third piece after the hero is a ball.
+        let ball = !hero && i % 3 == 0
+        let radius = 0.12 + 0.1*hash01(i, 13)
+        let shape: bloodshot.ColliderShape = if ball { .Sphere { radius } } else { .Obb { half: size.mul(0.5) } }
+        let volume = if ball { 4.19 * radius * radius * radius } else { size.x * size.y * size.z }
+        let _ = world.push_body(bloodshot.BodySpec {
+            position: at, rotation: bloodshot.RigidQuat.from_axis_angle(axis, turn)
+            angular_velocity: spin, mass: 32.0 * volume
+            colliders: [bloodshot.RigidCollider {
+                shape, surface: if ball { .Rubber } else { .Steel }, restitution_scale: if ball { 1.25 } else { 0.9 }
+            }]
+        })
+        meshes.push(g.add(if ball { bloodshot.Mesh3D.sphere(radius, 3u64) } else { bloodshot.Mesh3D.slab(size, 0.012) }))
+        let colour = palette[(i * 3) % 5]
+        // The voice follows the glaze; balls are rubber. Smaller pieces ring higher.
+        voices.push(if ball { audio.sfx.ModalMaterial.Felt } else { match i % 3 {
+            0 => audio.sfx.ModalMaterial.Glass
+            1 => audio.sfx.ModalMaterial.Wood
+            _ => audio.sfx.ModalMaterial.Metal
+        } })
+        let extent = if ball { 2.0 * radius } else { (size.x + size.y + size.z) / 3.0 }
+        pitches.push((if ball { 140.0 } else { 520.0 }) * 0.35 / extent.to_f64())
+        // Three glazes in turn: glossy ceramic, matte paint, polished metal.
+        finishes.push(match i % 3 {
+            0 => bloodshot.Material3D { albedo: colour, roughness: 0.3, clearcoat: 0.8, coat_roughness: 0.05, base_ior: 1.5 }
+            1 => bloodshot.Material3D { albedo: colour, roughness: 0.9 }
+            _ => bloodshot.Material3D { albedo: colour.mul(0.5).add(v(0.45, 0.42, 0.38)), metallic: 1.0, roughness: 0.22 }
+        })
+    }
+    // A low wooden tray keeps everything in frame. Static bodies come after the pieces, so 0..COUNT stay the pieces.
+    let walls = Vec.with_capacity<bloodshot.MeshId>(4)
+    let wall_at = Vec.with_capacity<bloodshot.V3>(4)
+    for k in 0..4u64 {
+        let along_x = k < 2
+        let size = if along_x { v(TRAY_X + 2.0*WALL_T, WALL_H, WALL_T) } else { v(WALL_T, WALL_H, TRAY_Z) }
+        let sign = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let at = if along_x { v(0.0, WALL_H/2.0, sign*(TRAY_Z + WALL_T)/2.0) } else { v(sign*(TRAY_X + WALL_T)/2.0, WALL_H/2.0, 0.0) }
+        let _ = world.push_body(bloodshot.BodySpec {
+            position: at, is_static: true
+            colliders: [bloodshot.RigidCollider { shape: .Obb { half: size.mul(0.5) }, surface: .Steel }]
+        })
+        walls.push(g.add(bloodshot.Mesh3D.slab(size, 0.01)))
+        wall_at.push(at)
+    }
+    let track = world.bake(SECONDS, 240u32)
+    let clips: Vec<bloodshot.AudioClip> = match wav {
+        .Some(path) => {
+            bloodshot.write_wav_i16(path, impacts(track, voices, pitches).master_clean(-20.0, -2.0))?
+            [bloodshot.AudioClip.single(path)]
+        }
+        .None => []
+    }
+    let table = Table {
+        track: move track, meshes: move meshes, finishes: move finishes
+        floor: g.add(bloodshot.Mesh3D.slab(v(30.0, 0.02, 30.0), 0.0)), walls: move walls, wall_at: move wall_at
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Drop")
+    seq.seek(bloodshot.ms(1200))
+    let _ = seq.beat("Rain")
+    seq.seek(bloodshot.ms(6000))
+    bloodshot.Scene<Table> {
+        title: "Tumble", duration_ns: bloodshot.ms(6000), rig: move table, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: clips
+    }
+}
+
+/// One strike per real impact: closing speed above 0.35 m/s, each pair at most every 70 ms.
+/// Resting contacts repeat every substep with no closing speed, so they stay silent.
+priv fn impacts(track: bloodshot.RigidTrack, voices: [audio.sfx.ModalMaterial], pitches: [f64]) -> audio.sfx.Track {
+    let tr = audio.sfx.Track.new(bloodshot.ms(6000), 48000u32)
+    let last = Vec.with_capacity<f32>(COUNT * (COUNT + 1))
+    for _ in 0..(COUNT * (COUNT + 1)) { last.push(-1.0) }
+    let hits: u64 = 0
+    for c in track.contacts {
+        let speed = std.f32.abs(c.rel_vel.dot(c.normal))
+        if speed < 0.35 || hits >= 600 { continue }
+        let a = c.body_a.to_u64()
+        let b = match c.body_b { .Some(x) => std.num.min(x.to_u64(), COUNT), .None => COUNT }
+        let key = a * (COUNT + 1) + b
+        if last[key] >= 0.0 && c.t - last[key] < 0.07 { continue }
+        last[key] = c.t
+        hits += 1
+        let gain = std.num.min(1.0f64, (speed / 5.0).to_f64())
+        let pan = std.num.max(-0.9f32, std.num.min(0.9f32, c.point.x / 1.5))
+        let at = (c.t.to_f64() * 1000000000.0).to_u64()
+        tr.strike(at, voices[a], pitches[a], 260.0, 0.4 + 0.6 * gain, pan, gain)
+        if b < COUNT {
+            tr.strike(at, voices[b], pitches[b], 220.0, 0.4 + 0.6 * gain, pan, 0.7 * gain)
+        } else if c.body_b.is_some() {
+            tr.strike(at, audio.sfx.ModalMaterial.Wood, 240.0, 120.0, 0.5, pan, 0.6 * gain)   // the tray
+        }
+    }
+    tr
+}
+
+/// Build Tumble with its sound written to `target/tumble.wav` (used by `bloodshot golden`).
+pub fn tumble_scene() -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
+    film(.Some("target/tumble.wav"))?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(film(.None)?, opts)
+        }
+        let (pid, nonce) = std.sys.Fs.temp_seed("tumble")
+        let wav = std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "bloodshot-tumble-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(film(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Tumble: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

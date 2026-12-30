@@ -1,0 +1,31 @@
+# Bloodshot films
+
+Short experiments made with [Bloodshot](https://github.com/anomalyco/bloodshot), the code-first film studio written
+in [Blood](https://github.com/anomalyco/blood). Each film is one `.blood` file that compiles to a single native
+binary. Run that binary to preview the film, render stills, or render the movie with its sound.
+
+This is an unofficial collection and isn't affiliated with Anomaly. Bloodshot is pre-1.0 and changes fast, so each
+film notes the Bloodshot commit it was built against.
+
+| Film | What it shows | Video |
+|---|---|---|
+| [Tumble](films/tumble/) | Boxes and balls with different glazes drop into a wooden tray: rigid-body physics, path tracing, and a hit sound for every impact | coming |
+
+## Build a film
+
+You need a Bloodshot checkout set up for your machine (macOS 15+ on Apple Silicon, or Linux x86_64). See its
+[setup guide](https://github.com/anomalyco/bloodshot/blob/dev/docs/setup.md).
+
+```sh
+./build.sh tumble ~/sites/bloodshot     # copy the film into the checkout and compile it
+~/sites/bloodshot/target/tumble --preview                    # live scrubber (no sound)
+~/sites/bloodshot/target/tumble -o tumble.mp4                # the movie, with sound
+~/sites/bloodshot/target/tumble --strip strip.png --frames 8 # a contact sheet
+```
+
+The compiled binary links only system frameworks on macOS. Copy it to another Apple Silicon Mac and it runs there,
+with nothing installed.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
