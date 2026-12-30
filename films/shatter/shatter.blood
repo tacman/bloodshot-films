@@ -1,0 +1,311 @@
+// EXPERIMENTAL. For learning and experimentation only.
+// Bloodshot and the Blood language are early alpha (Bloodshot 0.1.x, Blood 0.0.x) and change without notice,
+// with no backward compatibility before 1.0. This film was built against Bloodshot 77223ff (Blood 0.0.23) and may
+// not compile against later versions. Not affiliated with Anomaly. Not for production use.
+
+/// Shatter. The celadon cup from Bloodshot's Celadon example falls onto a slate floor and breaks.
+/// The fall plays in real time, the impact slows to an eighth of real speed, and the shards settle at full speed.
+/// Meters, real gravity. The cup falls on a computed path; at first contact it is cut into Voronoi shell shards,
+/// which a rigid-body bake throws across the floor. Every impact in that bake makes a ceramic strike.
+namespace bloodshot.shatter
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+/// Celadon's profile is in 100 mm units; this film is in metres.
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(0.1 * radius, 0.1 * height) }
+
+priv const G: f32 = 9.81
+priv const HOLD: f32 = 0.35        // seconds the cup hangs before it drops
+priv const DROP: f32 = 0.95        // metres from the floor to the cup's centre of mass
+priv const TILT: f32 = 0.42        // radians, so the foot's edge strikes first
+priv const SPIN: f32 = 1.6         // radians per second about the tilt axis while falling
+priv const AFTER: f32 = 2.6        // seconds of shard simulation after the impact
+priv const SHARDS: u64 = 34
+
+/// Celadon's full cup: recessed base, bearing foot, exterior, round lip, interior and floor.
+priv fn cup() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.064), p(0.48, 0.064), p(0.52, 0.048), p(0.54, 0.003)
+        p(0.55, 0.0), p(0.61, 0.0), p(0.62, 0.008), p(0.627, 0.077)
+        p(0.66, 0.114), p(0.733, 0.16), p(0.815, 0.26), p(0.90, 0.40)
+        p(0.97, 0.59), p(1.011, 0.82), p(1.036, 1.06), p(1.051, 1.275)
+        p(1.049, 1.287), p(1.042, 1.297), p(1.028, 1.304), p(1.013, 1.302)
+        p(1.002, 1.294), p(0.996, 1.28), p(0.979, 1.061), p(0.95, 0.83)
+        p(0.901, 0.61), p(0.839, 0.45), p(0.758, 0.33), p(0.672, 0.255)
+        p(0.56, 0.204), p(0.41, 0.179), p(0.27, 0.172), p(0.0, 0.172)
+    ], 144)
+}
+
+/// The outside surface only, base to lip. The shell fracture thickens it inward into solid shards.
+priv fn outer() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.064), p(0.48, 0.064), p(0.52, 0.048), p(0.54, 0.003)
+        p(0.55, 0.0), p(0.61, 0.0), p(0.62, 0.008), p(0.627, 0.077)
+        p(0.66, 0.114), p(0.733, 0.16), p(0.815, 0.26), p(0.90, 0.40)
+        p(0.97, 0.59), p(1.011, 0.82), p(1.036, 1.06), p(1.051, 1.275), p(1.049, 1.287)
+    ], 96)
+}
+
+priv const COM: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.055, z: 0.0 }
+priv const AXIS: bloodshot.V3 = bloodshot.V3 { x: 0.6, y: 0.0, z: 0.8 }
+
+/// The falling cup's rotation and centre of mass at sim time `s`.
+priv fn fall_rot(s: f32) -> bloodshot.RigidQuat {
+    let falling = std.num.max<f32>(s - HOLD, 0.0)
+    bloodshot.RigidQuat.from_axis_angle(AXIS, TILT + SPIN * falling)
+}
+priv fn fall_pos(s: f32) -> bloodshot.V3 {
+    let falling = std.num.max<f32>(s - HOLD, 0.0)
+    v(0.0, DROP - 0.5 * G * falling * falling, 0.0)
+}
+/// A point of the cup, given in the cup's own space, placed in the world at sim time `s`.
+priv fn place(s: f32, local: bloodshot.V3) -> bloodshot.V3 {
+    fall_pos(s).add(fall_rot(s).rotate(local.sub(COM)))
+}
+
+pub struct Table {
+    priv hit: f32                       // sim time of first contact
+    priv shards: bloodshot.RigidTrack   // starts at `hit`
+    priv shard_meshes: Vec<bloodshot.MeshId>
+    priv cup: bloodshot.MeshId
+    priv sim_at_ms: Vec<f32>            // film millisecond -> sim time (the slow-motion ramp)
+    priv floor: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+}
+
+priv fn clay() -> bloodshot.Material3D {
+    // Celadon's glaze.
+    bloodshot.Material3D {
+        albedo: v(0.219, 0.415, 0.36), roughness: 0.4, base_ior: 1.46
+        clearcoat: 0.36, coat_roughness: 0.215, coat_ior: 1.49
+    }
+}
+
+/// Three shots: a three-quarter view of the fall, a low close-up for the break, a high view as it settles.
+priv fn camera(t: f32, hit_film: f32) -> bloodshot.Camera3D {
+    if t < hit_film - 0.08 {
+        let u = ui.clamp01(t / hit_film)
+        let eye = v(1.1, 0.85 - 0.45*u, 1.6)
+        let aim = v(0.0, 0.9 - 0.8*u, 0.0)
+        return bloodshot.Camera3D.photograph(eye, aim, aim.sub(eye).length(), 0.024, 0.045, 8.0)
+    }
+    if t < hit_film + 3.4 {
+        let u = ui.clamp01((t - hit_film) / 3.4)
+        let eye = v(0.62 - 0.08*u, 0.07 + 0.03*u, 0.5 + 0.06*u)
+        let aim = v(0.0, 0.04, 0.0)
+        return bloodshot.Camera3D.photograph(eye, aim, aim.sub(eye).length(), 0.024, 0.05, 5.6)
+    }
+    let u = ui.clamp01((t - hit_film - 3.4) / 3.0)
+    let eye = v(0.75 + 0.08*u, 0.5 + 0.05*u, 0.4 + 0.06*u)
+    let aim = v(0.05, 0.0, 0.0)
+    bloodshot.Camera3D.photograph(eye, aim, aim.sub(eye).length(), 0.024, 0.04, 8.0)
+}
+
+priv fn sim_time(r: Table, t: f32) -> f32 {
+    let ms = t * 1000.0
+    let n = r.sim_at_ms.len()
+    if n == 0 { return t }
+    let i = ms.to_u64()
+    if i + 1 >= n { return r.sim_at_ms[n - 1] }
+    let f = ms - i.to_f32()
+    r.sim_at_ms[i] + (r.sim_at_ms[i + 1] - r.sim_at_ms[i]) * f
+}
+
+/// Film time at which the sim reaches `s` (inverse of the ramp), in seconds.
+priv fn film_time(table: [f32], s: f32) -> f32 {
+    for i in 0..table.len {
+        if table[i] >= s { return i.to_f32() / 1000.0 }
+    }
+    table.len.to_f32() / 1000.0
+}
+
+impl bloodshot.Painter for Table {
+    fn draw(r: Table, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+        view.stack("shatter", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let hit_film = film_time(r.sim_at_ms.view_of(), r.hit)
+            stage.scene3d.begin_shutter(camera(t, hit_film), camera(t + stage.shutter_s, hit_film), bloodshot.Trace3D {
+                spp: 48u32, bounces: 5u32, sample_key: .Some(11u64)
+                denoise_passes: 3u32, coverage_filter: 0.62
+                environment: v(0.04, 0.045, 0.055), exposure: 1.15
+            })
+            // Dark slate, slightly glossy so the shards reflect.
+            stage.scene3d.instance(r.floor, bloodshot.Transform3D {}, bloodshot.Material3D {
+                albedo: v(0.06, 0.065, 0.07), roughness: 0.7
+            })
+            let s = sim_time(r, t)
+            if s < r.hit {
+                let rot = fall_rot(s)
+                let origin = fall_pos(s).sub(rot.rotate(COM))
+                stage.scene3d.instance(r.cup, rot.to_transform(origin), clay())
+            } else {
+                for i in 0..r.shard_meshes.len() {
+                    let pose = r.shards.sample(i.to_u32(), s - r.hit)
+                    stage.scene3d.instance(r.shard_meshes[i], pose.transform(), clay())
+                }
+            }
+            let up = v(0.0, 1.0, 0.0)
+            let target = v(0.0, 0.1, 0.0)
+            stage.scene3d.area_light(r.card, v(-1.2, 2.0, 1.0), target, up, 1.4, 1.4, v(150.0, 140.0, 120.0))
+            stage.scene3d.area_light(r.card, v(1.3, 0.8, -1.2), target, up, 0.8, 1.6, v(70.0, 80.0, 100.0))
+        }
+    }
+}
+
+priv fn film(wav: Option<str>) -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let shell = outer()
+
+    // First contact: step the computed fall until the lowest point of the cup reaches the floor.
+    let hit = HOLD
+    let strike_local = v(0.0, 0.0, 0.0)
+    let found = false
+    for k in 0..2000u64 {
+        let s = HOLD + k.to_f32() * 0.0005
+        let lowest = 10.0f32
+        let at = v(0.0, 0.0, 0.0)
+        for q in shell.positions.view_of() {
+            let w = place(s, q)
+            if w.y < lowest { lowest = w.y; at = q }
+        }
+        if lowest <= 0.0 { hit = s; strike_local = at; found = true; break }
+    }
+    if !found { fail bloodshot.err(bloodshot.ErrorKind.InvalidInput, "cup never reached the floor") }
+
+    // Cut the outside shell into shards, finest near the strike point.
+    let seeds = bloodshot.voronoi_shell_seeds(shell, [
+        .Impact { point: strike_local, count: SHARDS - 8, focus: 2.2, seed: 5 }
+        .Uniform { count: 8, seed: 9 }
+    ], bloodshot.ShellSeedOptions { min_spacing: 0.004, jitter: 0.002, seed: 3 })
+    let pieces = bloodshot.fracture_voronoi_shell(shell, seeds.view_of(), bloodshot.VoronoiShellOptions {
+        thickness: 0.0055, bevel: 0.0008, rim_roughness: 0.6, edge_jitter: 0.5
+        density: 2400.0, impact_point: .Some(strike_local), seed: 7
+    })
+
+    // Hand the shards to a rigid-body world at the cup's pose and velocity, plus a burst away from the strike.
+    let world = bloodshot.RigidWorld.new(bloodshot.RigidConfig {})
+    world.push_plane(bloodshot.StaticPlane { surface: .Concrete })
+    let rot = fall_rot(hit)
+    let fall_v = v(0.0, -G * (hit - HOLD), 0.0)
+    let spin_w = AXIS.unit().mul(SPIN)
+    let strike_world = place(hit, strike_local)
+    let shard_meshes = Vec.with_capacity<bloodshot.MeshId>(pieces.len())
+    let sizes = Vec.with_capacity<f32>(pieces.len())
+    for i in 0..pieces.len() {
+        let sh = pieces[i]
+        let at = place(hit, sh.centroid)
+        let arm = at.sub(fall_pos(hit))
+        let away = at.sub(strike_world)
+        let reach = away.length()
+        let burst = away.unit().mul(2.2 / (1.0 + 18.0 * reach)).add(v(0.0, 0.9 / (1.0 + 12.0 * reach), 0.0))
+        let hull = world.push_hull(bloodshot.ConvexHull.from_mesh(sh.mesh))
+        let _ = world.push_body(bloodshot.BodySpec {
+            position: at, rotation: rot
+            velocity: fall_v.add(spin_w.cross(arm)).mul(0.35).add(burst)
+            angular_velocity: spin_w.add(v(30.0*(sh.normal.z), 12.0*sh.normal.y, -30.0*sh.normal.x))
+            mass: std.num.max<f32>(sh.mass, 0.0004)
+            no_collide_group: .Some(1u32)
+            colliders: [bloodshot.RigidCollider { shape: .Convex { hull }, surface: .Glass, restitution_scale: 0.6 }]
+        })
+        shard_meshes.push(g.add(sh.mesh.clone()))
+        sizes.push(sh.bounds_radius)
+    }
+    let shards = world.bake(AFTER, 480u32)
+
+    // The slow-motion ramp, as sim time for every film millisecond: full speed, an eighth around the break, full speed.
+    let sim_at_ms = Vec.with_capacity<f32>(12000)
+    let s = 0.0f32
+    let end = hit + AFTER
+    while s < end && sim_at_ms.len() < 20000 {
+        sim_at_ms.push(s)
+        let slow = std.f32.smoothstep(hit - 0.12, hit - 0.01, s) * (1.0 - std.f32.smoothstep(hit + 0.22, hit + 0.55, s))
+        s += 0.001 * (1.0 - 0.875 * slow)
+    }
+    sim_at_ms.push(end)
+    let length_ms = sim_at_ms.len()
+
+    let clips: Vec<bloodshot.AudioClip> = match wav {
+        .Some(path) => {
+            bloodshot.write_wav_i16(path, sound(shards, sizes.view_of(), hit, sim_at_ms.view_of(), length_ms).master_clean(-19.0, -1.5))?
+            [bloodshot.AudioClip.single(path)]
+        }
+        .None => []
+    }
+    let hit_film_ms = (film_time(sim_at_ms.view_of(), hit) * 1000.0).to_u64()
+    let table = Table {
+        hit, shards: move shards, shard_meshes: move shard_meshes, cup: g.add(cup())
+        sim_at_ms: move sim_at_ms
+        floor: g.add(bloodshot.Mesh3D.slab(v(20.0, 0.02, 20.0), 0.0)), card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Fall")
+    seq.seek(bloodshot.ms(hit_film_ms))
+    let _ = seq.beat("Break")
+    seq.seek(bloodshot.ms(hit_film_ms + 3400))
+    let _ = seq.beat("Settle")
+    seq.seek(bloodshot.ms(length_ms))
+    bloodshot.Scene<Table> {
+        title: "Shatter", duration_ns: bloodshot.ms(length_ms), rig: move table, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: clips
+    }
+}
+
+/// The break itself, then one ceramic strike per shard impact. Sounds land at their film time, so the slow motion
+/// spreads them out. Small shards ring higher; harder hits are louder and brighter.
+priv fn sound(track: bloodshot.RigidTrack, sizes: [f32], hit: f32, ramp: [f32], length_ms: u64) -> audio.sfx.Track {
+    let tr = audio.sfx.Track.new(bloodshot.ms(length_ms), 48000u32)
+    let at_hit = (film_time(ramp, hit).to_f64() * 1000000000.0).to_u64()
+    tr.add_cinema_impact(film_time(ramp, hit).to_f64(), 0.8, -8.0)
+    tr.strike(at_hit, audio.sfx.ModalMaterial.Glass, 1450.0, 900.0, 1.0, 0.0, 1.0)
+    tr.strike(at_hit, audio.sfx.ModalMaterial.Bell, 2300.0, 1400.0, 0.9, 0.1, 0.55)
+    let n = sizes.len
+    let last = Vec.with_capacity<f32>(n)
+    for _ in 0..n { last.push(-1.0) }
+    let hits: u64 = 0
+    for c in track.contacts {
+        let speed = std.f32.abs(c.rel_vel.dot(c.normal))
+        if speed < 0.12 || hits >= 500 { continue }
+        let a = c.body_a.to_u64()
+        if a >= n { continue }
+        if last[a] >= 0.0 && c.t - last[a] < 0.05 { continue }
+        last[a] = c.t
+        hits += 1
+        let gain = std.num.min(1.0f64, (speed / 2.5).to_f64()) * 0.6
+        let pan = std.num.max(-0.9f32, std.num.min(0.9f32, c.point.x / 0.4))
+        let at = (film_time(ramp, hit + c.t).to_f64() * 1000000000.0).to_u64()
+        let pitch = 2600.0 * 0.012 / std.num.max<f32>(sizes[a], 0.004).to_f64()
+        tr.strike(at, audio.sfx.ModalMaterial.Glass, std.num.min(pitch, 7000.0), 160.0, 0.6 + 0.6 * gain, pan, gain)
+    }
+    tr.add_early_reflections(0.18)
+    tr
+}
+
+/// Build Shatter with its sound written to `target/shatter.wav` (used by `bloodshot golden`).
+pub fn shatter_scene() -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
+    film(.Some("target/shatter.wav"))?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(film(.None)?, opts)
+        }
+        let (pid, nonce) = std.sys.Fs.temp_seed("shatter")
+        let wav = std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "bloodshot-shatter-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(film(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Shatter: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
