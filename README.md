@@ -7,9 +7,11 @@ binary. Run that binary to preview the film, render stills, or render the movie 
 This is an unofficial collection and isn't affiliated with Anomaly. Bloodshot is pre-1.0 and changes fast, so each
 film notes the Bloodshot commit it was built against.
 
+All videos are in the [Bloodshot playlist](https://www.youtube.com/playlist?list=PLS3eb3sY_LwA).
+
 | Film | What it shows | Video |
 |---|---|---|
-| [Tumble](films/tumble/) | Boxes and balls with different glazes drop into a wooden tray: rigid-body physics, path tracing, and a hit sound for every impact | coming |
+| [Tumble](films/tumble/) | Boxes and balls with different glazes drop into a wooden tray: rigid-body physics, path tracing, and a hit sound for every impact | [YouTube](https://www.youtube.com/watch?v=mObcYD3FFPg) |
 
 ## Build a film
 

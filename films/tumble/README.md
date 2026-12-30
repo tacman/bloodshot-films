@@ -17,4 +17,4 @@ turn: glossy ceramic, matte paint and polished metal.
 
 Built against Bloodshot `77223ff` (Blood 0.0.23).
 
-Video: coming.
+Video: https://www.youtube.com/watch?v=mObcYD3FFPg (all films: [Bloodshot playlist](https://www.youtube.com/playlist?list=PLS3eb3sY_LwA))
