@@ -1,3 +1,8 @@
+// EXPERIMENTAL. For learning and experimentation only.
+// Bloodshot and the Blood language are early alpha (Bloodshot 0.1.x, Blood 0.0.x) and change without notice,
+// with no backward compatibility before 1.0. This film was built against Bloodshot 77223ff (Blood 0.0.23) and may
+// not compile against later versions. Not affiliated with Anomaly. Not for production use.
+
 /// Tumble. A box drops onto a concrete floor and lands on a corner, then boxes and balls rain down and knock into it.
 /// Each piece has its own colour and glaze: glossy, matte or metallic.
 /// Meters, real gravity. The physics is baked once in the constructor; every frame samples the track.
