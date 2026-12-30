@@ -12,7 +12,7 @@ All videos are in the [Bloodshot playlist](https://www.youtube.com/playlist?list
 | Film | What it shows | Video |
 |---|---|---|
 | [Tumble](films/tumble/) | Boxes and balls with different glazes drop into a wooden tray: rigid-body physics, path tracing, and a hit sound for every impact | [YouTube](https://www.youtube.com/watch?v=mObcYD3FFPg) |
-| [Shatter](films/shatter/) | The Celadon cup falls and breaks: Voronoi shell fracture, rigid-body shards, a slow-motion ramp at the break, and a ceramic strike for every shard impact | [YouTube](https://www.youtube.com/watch?v=bLW5lPLOjds) |
+| [Shatter](films/shatter/) | The Celadon cup falls and breaks: Voronoi shell fracture, rigid-body shards, a slow-motion ramp at the break, and a ceramic strike for every shard impact | [YouTube](https://www.youtube.com/watch?v=ijRRQzB1Q5E) |
 
 ## Build a film
 

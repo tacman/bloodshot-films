@@ -3,7 +3,7 @@
 // with no backward compatibility before 1.0. This film was built against Bloodshot 77223ff (Blood 0.0.23) and may
 // not compile against later versions. Not affiliated with Anomaly. Not for production use.
 
-/// Shatter. The celadon cup from Bloodshot's Celadon example falls onto a slate floor and breaks.
+/// Shatter. The celadon cup from Bloodshot's Celadon example falls onto an oak floor and breaks.
 /// The fall plays in real time, the impact slows to an eighth of real speed, and the shards settle at full speed.
 /// Meters, real gravity. The cup falls on a computed path; at first contact it is cut into Voronoi shell shards,
 /// which a rigid-body bake throws across the floor. Every impact in that bake makes a ceramic strike.
@@ -69,6 +69,9 @@ pub struct Table {
     priv cup: bloodshot.MeshId
     priv sim_at_ms: Vec<f32>            // film millisecond -> sim time (the slow-motion ramp)
     priv floor: bloodshot.MeshId
+    priv boards: Vec<bloodshot.MeshId>
+    priv board_at: Vec<bloodshot.V3>
+    priv oak: bloodshot.Material3D
     priv card: bloodshot.MeshId
 }
 
@@ -128,10 +131,13 @@ impl bloodshot.Painter for Table {
                 denoise_passes: 3u32, coverage_filter: 0.62
                 environment: v(0.04, 0.045, 0.055), exposure: 1.15
             })
-            // Dark slate, slightly glossy so the shards reflect.
-            stage.scene3d.instance(r.floor, bloodshot.Transform3D {}, bloodshot.Material3D {
-                albedo: v(0.06, 0.065, 0.07), roughness: 0.7
+            // Oak floorboards over a dark base that fills the far distance.
+            stage.scene3d.instance(r.floor, bloodshot.Transform3D.at(v(0.0, -0.03, 0.0)), bloodshot.Material3D {
+                albedo: v(0.05, 0.04, 0.03), roughness: 0.8
             })
+            for b in 0..r.boards.len() {
+                stage.scene3d.instance(r.boards[b], bloodshot.Transform3D.at(r.board_at[b]), r.oak)
+            }
             let s = sim_time(r, t)
             if s < r.hit {
                 let rot = fall_rot(s)
@@ -154,6 +160,7 @@ impl bloodshot.Painter for Table {
 priv fn film(wav: Option<str>) -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
     let g = bloodshot.Geometry3D {}
     let shell = outer()
+    let (oak, boards, board_at) = floorboards(mut g)?
 
     // First contact: step the computed fall until the lowest point of the cup reaches the floor.
     let hit = HOLD
@@ -234,7 +241,8 @@ priv fn film(wav: Option<str>) -> bloodshot.Scene<Table> needs { std.sys.Fs } fa
     let table = Table {
         hit, shards: move shards, shard_meshes: move shard_meshes, cup: g.add(cup())
         sim_at_ms: move sim_at_ms
-        floor: g.add(bloodshot.Mesh3D.slab(v(20.0, 0.02, 20.0), 0.0)), card: g.add(bloodshot.Mesh3D.panel())
+        floor: g.add(bloodshot.Mesh3D.slab(v(20.0, 0.02, 20.0), 0.0)), boards: move boards, board_at: move board_at, oak
+        card: g.add(bloodshot.Mesh3D.panel())
     }
     let seq = bloodshot.Seq.new()
     let _ = seq.beat("Fall")
@@ -247,6 +255,45 @@ priv fn film(wav: Option<str>) -> bloodshot.Scene<Table> needs { std.sys.Fs } fa
         title: "Shatter", duration_ns: bloodshot.ms(length_ms), rig: move table, geometry: move g
         spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: clips
     }
+}
+
+/// Rows of oak boards 14 cm wide with 2 mm gaps and staggered joints, tops at y = 0. Each board shows a different
+/// patch of the baked grain.
+priv fn floorboards(mut g: bloodshot.Geometry3D) -> (bloodshot.Material3D, Vec<bloodshot.MeshId>, Vec<bloodshot.V3>) fails { bloodshot.Error } {
+    let .Some(spec) = materials.find("oak_quartersawn") else {
+        fail bloodshot.err(bloodshot.ErrorKind.InvalidInput, "no oak_quartersawn material")
+    }
+    let (oak, swatch) = bloodshot.materials.bake_material(mut g, spec, 512, 512, 1.0, 7u32)?
+    let width = 0.14f32
+    let gap = 0.002f32
+    let span = 9.0f32
+    let rows = 64u64
+    let meshes = Vec.with_capacity<bloodshot.MeshId>(rows * 6)
+    let at = Vec.with_capacity<bloodshot.V3>(rows * 6)
+    for r in 0..rows {
+        let z = (r.to_f32() - rows.to_f32() / 2.0) * width
+        // Two joints per row at hashed places, so neighbouring rows never line up.
+        let first = -span / 2.0 + 1.6 * hash01(r, 1)
+        let cuts = [-span / 2.0, first, first + 1.8, first + 3.6, first + 5.4, first + 7.2, span / 2.0]
+        for k in 0..6u64 {
+            let x0 = cuts[k] + gap / 2.0
+            let x1 = cuts[k + 1] - gap / 2.0
+            let mesh = bloodshot.Mesh3D.slab(v(x1 - x0, 0.02, width - gap), 0.0015)
+            swatch.project_m(mut mesh, bloodshot.SwatchProjection {
+                origin: v(-3.7 * hash01(r * 6 + k, 3), 0.0, -1.3 * hash01(r * 6 + k, 4))
+                u_axis: v(0.0, 0.0, 1.0), v_axis: v(1.0, 0.0, 0.0), unit_scale_m: 1.0
+            })
+            meshes.push(g.add(mesh))
+            at.push(v((x0 + x1) / 2.0, -0.01, z))
+        }
+    }
+    (oak, meshes, at)
+}
+
+/// Small deterministic generator so the floor is the same on every run.
+priv fn hash01(i: u64, salt: u64) -> f32 {
+    let x = (i * 2654435761u64 + salt * 40503u64 + 12345u64) % 1000003u64
+    x.to_f32() / 1000003.0
 }
 
 /// The break itself, then one ceramic strike per shard impact. Sounds land at their film time, so the slow motion
